@@ -1,84 +1,127 @@
 # Cardinal
 
-**把 card 施工工作流变成 MCP 工具，交给外部 Agent 用。**
+**The card work workflow, exposed as MCP tools for external agents.**
 
-Cardinal 是一个 stdio MCP server。它把目标仓库里的 `tools/dev/card.py` 暴露成 12 个 MCP 工具，让 Codex / OpenCode / WorkBuddy 这类外部 Agent 能直接注册卡、原子认领、建 worktree、跑门禁、提交回填——而不需要记住 CLI 参数，也不需要每个 Agent 各自实现一套施工协议。
+Cardinal is a stdio MCP server. It exposes the `tools/dev/card.py` of a target
+repository as 12 MCP tools, so external agents such as Codex, OpenCode, and
+WorkBuddy can register cards, claim them atomically, create worktrees, run
+gates, and commit with status backfill — without memorizing CLI flags or
+reimplementing the workflow per agent.
 
-## 它是什么，不是什么
+## What it is, and what it is not
 
-- **是**：一个薄协议适配器。JSON-RPC ↔ CLI 参数映射，仅此而已。
-- **不是**：card 逻辑的第二份实现。claim 的 CAS、`refs/cards/<ID>/claim` 租约、worktree 隔离、owns 校验、状态回填——全部只在目标仓库的 `card.py` 里。Cardinal 不缓存、不复制、不改写任何状态。
-- **不是**：Boot_Runtime 的产品插件，也不随产品包分发。它是**开发者侧工具**，挂在外部 Agent 上，服务的是"写代码这件事"本身。
+- **It is** a thin protocol adapter. JSON-RPC ↔ CLI argument mapping, nothing more.
+- **It is not** a second implementation of the card logic. Claim CAS, the
+  `refs/cards/<ID>/claim` lease, worktree isolation, owns checks, and status
+  backfill all live only in the target repository's `card.py`. Cardinal never
+  caches, copies, or rewrites state.
+- **It is not** a product plugin of Boot_Runtime, nor is it shipped with the
+  product. It is a developer-side tool, attached to an external agent, serving
+  the act of writing code itself.
 
-这条边界是刻意的：claim 状态只有一个真相源（git ref），逻辑只有一个实现（card.py）。Cardinal 若自己判断"这张卡能不能认领"，就是又在造第二份真相——正是项目契约反复警告的那种错误。
+The boundary is deliberate: claim state has one source of truth (git ref), and
+the logic has one implementation (`card.py`). If Cardinal started deciding
+"whether this card can be claimed" on its own, it would create a second source
+of truth — exactly the mistake the project contract warns against.
 
-## 工具清单
+## Requirements
 
-| 工具 | 作用 | 副作用 |
+Cardinal is standalone (standard library only, no `pip install`), but it does
+**not** carry the card workflow with it. Every tool call resolves to
+`<target-repo>/tools/dev/card.py`. A target repository must already have:
+
+- `tools/dev/card.py` plus its sibling scripts (`cards_status.py`,
+  `card_status_backfill.py`);
+- card templates under `tools/dev/cards/` and local overrides under
+  `.workbuddy/cards/`;
+- card documents under `docs/planning/` with the expected frontmatter;
+- a git repo whose `refs/cards/*` can hold claim leases.
+
+Point Cardinal at a plain project with none of the above and
+`card_repo_info` reports `card.py: MISSING`; the other tools return
+"target repository has no tools/dev/card.py". Cardinal is a **remote control
+for an existing card workflow**, not a scaffold that installs one.
+
+## Tools
+
+| Tool | Purpose | Side effects |
 |---|---|---|
-| `card_repo_info` | 探针：确认目标仓库、分支、card.py、claim 租约 | 只读 |
-| `card_list` | 列出全部卡与派生状态 | 只读 |
-| `card_status` | 单卡状态 | 只读 |
-| `card_register` | 原子注册新卡（CAS 占坑） | 写 ref |
-| `card_claim` | 认领 / 续租 / 过期抢占（CAS） | 写 ref |
-| `card_release` | 释放认领 | 删 ref |
-| `card_start` | 建 worktree + 分支 | **默认 dry-run** |
-| `card_check` | 跑契约门禁（含 `npm run ci`） | **默认 dry-run** |
-| `card_finish` | 提交已暂存改动并回填状态 | **默认 dry-run** |
-| `card_clean` | 清理 worktree + 分支 | **默认 dry-run** |
-| `card_void` | 作废卡（标记，非删除） | 改文档 |
-| `card_dependents` | 依赖传播查询 | 只读 |
+| `card_repo_info` | Probe: target repo, branch, card.py, claim leases | read-only |
+| `card_list` | List all cards and derived state | read-only |
+| `card_status` | State of one card | read-only |
+| `card_register` | Atomically register a new card (CAS) | writes ref |
+| `card_claim` | Claim / renew / take over an expired lease (CAS) | writes ref |
+| `card_release` | Release a claim | deletes ref |
+| `card_start` | Create worktree + branch | **dry-run by default** |
+| `card_check` | Run contract gates (incl. `npm run ci`) | **dry-run by default** |
+| `card_finish` | Commit staged changes and backfill status | **dry-run by default** |
+| `card_clean` | Remove worktree + branch | **dry-run by default** |
+| `card_void` | Void a card (mark, not delete) | edits document |
+| `card_dependents` | Dependency propagation query | read-only |
 
-`start` / `check` / `finish` / `clean` 必须显式传 `yes: true` 才真执行。不传就是 dry-run——Agent 误调不会建分支、不会提交、不会删 worktree。
+`start` / `check` / `finish` / `clean` require an explicit `yes: true` to
+execute. Without it they only print what they would do — a mistaken agent call
+cannot create a branch, commit, or delete a worktree.
 
-## 接线
+## Wiring
 
-把 `examples/mcp-config.json` 里的路径改成实际位置，放进对应 Agent 的 MCP 配置：
+Drop this into the agent's MCP config, replacing both paths (see
+`examples/mcp-config.json`):
 
 ```json
 {
   "mcpServers": {
     "cardinal": {
       "command": "python",
-      "args": ["C:/Users/波波/Desktop/cardinal/cardinal.py"],
-      "env": { "CARDINAL_REPO": "C:/Users/波波/Desktop/Boot_Runtime1.0" }
+      "args": ["<path-to-cardinal>/cardinal.py"],
+      "env": { "CARDINAL_REPO": "<path-to-target-repo>" }
     }
   }
 }
 ```
 
-`CARDINAL_REPO` 也可用 `--repo` 参数替代。单次工具调用还能传 `repo` 字段覆盖，便于一个 server 服务多个采用 card 工作流的仓库。
+`CARDINAL_REPO` can be replaced by `--repo`. A single call may also pass a
+`repo` field to override it, so one server can serve several card-workflow
+repositories.
 
-零第三方依赖：只用 Python 标准库，MCP stdio 协议手写实现。不需要 `pip install`。
-
-## 典型流程
+## Typical flow
 
 ```text
-Agent 连上 → card_repo_info（确认目标对不对）
-           → card_register X-CARD --agent codex
-           → 写 YAML + 卡文档，提交
-           → card_claim X-CARD --agent codex
-           → card_start X-CARD --agent codex {yes:true}
-           → 施工…… git add 明确范围
-           → card_check X-CARD {yes:true}
-           → card_finish X-CARD --message "feat: x" {yes:true}
-           → card_clean X-CARD {yes:true}
+agent connects → card_repo_info          (confirm the target)
+               → card_register X-CARD --agent codex
+               → write YAML + card doc, commit
+               → card_claim X-CARD --agent codex
+               → card_start X-CARD --agent codex {yes:true}
+               → ... work ... git add with an explicit scope
+               → card_check X-CARD {yes:true}
+               → card_finish X-CARD --message "feat: x" {yes:true}
+               → card_clean X-CARD {yes:true}
 ```
 
-## 测试
+## Tests
 
 ```bash
 python -m unittest test_cardinal -v
 ```
 
-17 个测试：协议层 / 参数映射 / schema 约束单测，加只读真连与目标不存在的错误路径，再加一次完整 stdio 端到端握手 + 工具调用。测试刻意不触发 claim/start/finish 的副作用——那些必须由人在目标仓库里显式验证。
+17 tests: unit tests for the protocol layer, argument mapping, and schema
+constraints; a read-only live connection to a target repo plus the missing-card
+error path; and a full stdio handshake → tool-call round trip. The tests
+deliberately avoid the side effects of claim/start/finish — those must be
+verified by a human against the target repository.
 
-## 已知边界
+## Known limits
 
-- 租约是协作约定，不是安全边界：恶意 Agent 手工删 ref 挡不住。
-- `card_clean` 真删 worktree 时会触发本机 safe-delete shim，目标仓库需自备 `.git` 备份与防护。Cardinal 不代替目标仓库做这件事。
-- 一个 server 进程服务一个默认仓库；多仓库靠工具调用里的 `repo` 字段切换。
+- A lease is a collaboration convention, not a security boundary: a malicious
+  agent can delete the ref by hand.
+- A real `card_clean` delete may trip the local safe-delete shim; the target
+  repository must provide its own `.git` backup and guard. Cardinal does not
+  do this on its behalf.
+- One server process serves one default repository; switch repositories via
+  the `repo` field on individual calls.
 
-## 命名
+## Name
 
-Cardinal —— card 工作流之"枢机"。枢机在主教团里承担选举与枢纽职责，正好对应它在多 Agent 施工里的位置：不是干活的人，是让干活的人按规矩来的那一层。
+Cardinal — the "principle" of the card workflow. Cardinals elect and mediate
+in the college of bishops; likewise this layer does not do the construction
+work, it is the layer that keeps the workers in line.
