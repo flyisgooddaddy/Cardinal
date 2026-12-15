@@ -8,8 +8,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -154,8 +156,90 @@ class TestStdioEndToEnd(unittest.TestCase):
         responses = [json.loads(line) for line in proc.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
         self.assertEqual(len(responses), 3, "通知不该有响应")
         self.assertEqual([r["id"] for r in responses], [1, 2, 3])
-        self.assertEqual(len(responses[1]["result"]["tools"]), 12)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 13)
         self.assertIn("card.py: OK", responses[2]["result"]["content"][0]["text"])
+
+
+class TestCardInit(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="cardinal-init-"))
+        subprocess.run(["git", "init", "-q", str(self.tmp)], capture_output=True)
+        # git 需要一次提交才能对 HEAD:... 做 cat-file；claim/register 不依赖提交，但先备好身份
+        subprocess.run(["git", "-C", str(self.tmp), "config", "user.email", "t@t.local"], capture_output=True)
+        subprocess.run(["git", "-C", str(self.tmp), "config", "user.name", "T"], capture_output=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_skeleton_card_py_compiles(self) -> None:
+        src = cardinal.SCAFFOLD / "tools" / "dev" / "card.py"
+        self.assertTrue(src.is_file(), "骨架 card.py 缺失")
+        compile(src.read_text(encoding="utf-8"), str(src), "exec")
+
+    def test_init_writes_files_and_is_idempotent(self) -> None:
+        first = cardinal.call_tool("card_init", {"repo": str(self.tmp)}, HERE, 30)
+        self.assertFalse(first["isError"], first["content"][0]["text"])
+        for rel in ("tools/dev/card.py", "tools/dev/cards/_TEMPLATE.yaml", "docs/planning/_TEMPLATE.md"):
+            self.assertTrue((self.tmp / rel).is_file(), f"未写入 {rel}")
+        # 记录内容，重复 init 不得覆盖
+        card = (self.tmp / "tools/dev/card.py").read_bytes()
+        again = cardinal.call_tool("card_init", {"repo": str(self.tmp)}, HERE, 30)
+        self.assertFalse(again["isError"])
+        self.assertIn("跳过 3", again["content"][0]["text"])
+        self.assertEqual((self.tmp / "tools/dev/card.py").read_bytes(), card, "重复 init 覆盖了已有文件")
+
+    def test_init_dry_run_writes_nothing(self) -> None:
+        result = cardinal.call_tool("card_init", {"repo": str(self.tmp), "dry_run": True}, HERE, 30)
+        self.assertFalse(result["isError"])
+        self.assertFalse((self.tmp / "tools/dev/card.py").exists())
+
+    def test_init_rejects_non_git_dir(self) -> None:
+        plain = Path(tempfile.mkdtemp(prefix="cardinal-plain-"))
+        try:
+            result = cardinal.call_tool("card_init", {"repo": str(plain)}, HERE, 30)
+            self.assertTrue(result["isError"])
+            self.assertIn("不是 git 仓库", result["content"][0]["text"])
+        finally:
+            shutil.rmtree(plain, ignore_errors=True)
+
+    def test_full_workflow_without_boot_runtime(self) -> None:
+        """init 后脱离 Boot_Runtime 跑完整状态机：register → claim → status → release。"""
+        cardinal.call_tool("card_init", {"repo": str(self.tmp)}, HERE, 30)
+        # 造一张真实卡：配置 + 文档
+        (self.tmp / "tools/dev/cards/DEMO-CARD.yaml").write_text(
+            "id: DEMO-CARD\nbranch: card/DEMO-CARD\nworktree: ../demo-DEMO-CARD\n"
+            "base: master\nowns:\n  - src/\n",
+            encoding="utf-8",
+        )
+        (self.tmp / "docs/planning/DEMO-CARD.md").write_text(
+            "---\ncard: DEMO-CARD\ncode: not-started\nwiring: n/a\nacceptance: n/a\n"
+            "landed_commit: \"-\"\nlanded_at: \"-\"\ndepends_on: []\n---\n\n> **状态**：已开卡，未开工\n",
+            encoding="utf-8",
+        )
+        # repo_info 认得出骨架
+        info = cardinal.call_tool("card_repo_info", {"repo": str(self.tmp)}, HERE, 30)
+        self.assertIn("card.py: OK", info["content"][0]["text"])
+        # register 写 created ref
+        reg = cardinal.call_tool("card_register", {"id": "DEMO-CARD", "agent": "codex", "repo": str(self.tmp)}, HERE, 30)
+        self.assertFalse(reg["isError"], reg["content"][0]["text"])
+        # claim 写 claim ref
+        claim = cardinal.call_tool("card_claim", {"id": "DEMO-CARD", "agent": "codex", "repo": str(self.tmp)}, HERE, 30)
+        self.assertFalse(claim["isError"], claim["content"][0]["text"])
+        self.assertIn("认领成功", claim["content"][0]["text"])
+        # status 能读回 claim
+        status = cardinal.call_tool("card_status", {"id": "DEMO-CARD", "repo": str(self.tmp)}, HERE, 30)
+        self.assertIn("claimed:codex", status["content"][0]["text"])
+        # release 清 ref
+        rel = cardinal.call_tool("card_release", {"id": "DEMO-CARD", "agent": "codex", "repo": str(self.tmp)}, HERE, 30)
+        self.assertFalse(rel["isError"], rel["content"][0]["text"])
+        # 确认 claim ref 真没了
+        _, refs = git_out(self.tmp, "for-each-ref", "--format=%(refname)", "refs/cards/")
+        self.assertNotIn("/claim", refs)
+
+
+def git_out(cwd: Path, *args: str) -> tuple[int, str]:
+    p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return p.returncode, p.stdout
 
 
 if __name__ == "__main__":

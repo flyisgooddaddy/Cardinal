@@ -3,10 +3,12 @@
 **The card work workflow, exposed as MCP tools for external agents.**
 
 Cardinal is a stdio MCP server. It exposes the `tools/dev/card.py` of a target
-repository as 12 MCP tools, so external agents such as Codex, OpenCode, and
+repository as 13 MCP tools, so external agents such as Codex, OpenCode, and
 WorkBuddy can register cards, claim them atomically, create worktrees, run
 gates, and commit with status backfill — without memorizing CLI flags or
-reimplementing the workflow per agent.
+reimplementing the workflow per agent. It can also **install** the workflow
+into a brand-new repo (`card_init`), so it works on projects that never heard
+of Boot_Runtime.
 
 ## What it is, and what it is not
 
@@ -26,26 +28,31 @@ of truth — exactly the mistake the project contract warns against.
 
 ## Requirements
 
-Cardinal is standalone (standard library only, no `pip install`), but it does
-**not** carry the card workflow with it. Every tool call resolves to
-`<target-repo>/tools/dev/card.py`. A target repository must already have:
+Cardinal is standalone (standard library only, no `pip install`). Every tool
+call resolves to `<target-repo>/tools/dev/card.py`, so the target repo must
+have the card workflow installed. Two ways to get there:
 
-- `tools/dev/card.py` plus its sibling scripts (`cards_status.py`,
-  `card_status_backfill.py`);
-- card templates under `tools/dev/cards/` and local overrides under
-  `.workbuddy/cards/`;
-- card documents under `docs/planning/` with the expected frontmatter;
-- a git repo whose `refs/cards/*` can hold claim leases.
+- **Existing project already using cards** — point `CARDINAL_REPO` at it.
+- **Fresh project** — call `card_init` once. It copies a self-contained,
+  generic `card.py` (plus card/doc templates) into the repo. After that all
+  `card_*` tools work, with no Boot_Runtime anywhere on the machine.
 
-Point Cardinal at a plain project with none of the above and
-`card_repo_info` reports `card.py: MISSING`; the other tools return
-"target repository has no tools/dev/card.py". Cardinal is a **remote control
-for an existing card workflow**, not a scaffold that installs one.
+`card_repo_info` shows `card.py: MISSING` until the workflow is installed.
+`card_init` is idempotent (add-only, never overwrites), so it is safe to rerun.
+
+The installed `card.py` is a **generic skeleton**, not a copy of Boot_Runtime's
+full CLI. Core mechanics are identical (git-ref CAS claims, leases, atomic
+registration, worktree isolation, owns checks, status backfill, guards), but
+project-specific gates are not hardcoded: `check` reads commands from the
+card's `check:` field, so each project declares its own (`pytest`, `npm ci`,
+etc.). Boot_Runtime's openwriter probing, fixed release card, and audit gate
+are deliberately absent.
 
 ## Tools
 
 | Tool | Purpose | Side effects |
 |---|---|---|
+| `card_init` | Install the generic card skeleton into a target git repo | writes files (add-only, idempotent) |
 | `card_repo_info` | Probe: target repo, branch, card.py, claim leases | read-only |
 | `card_list` | List all cards and derived state | read-only |
 | `card_status` | State of one card | read-only |
@@ -84,10 +91,12 @@ Drop this into the agent's MCP config, replacing both paths (see
 `repo` field to override it, so one server can serve several card-workflow
 repositories.
 
-## Typical flow
+## Typical flow (fresh project)
 
 ```text
-agent connects → card_repo_info          (confirm the target)
+agent connects → card_init               (once: install the skeleton)
+               → card_repo_info          (confirm the target)
+               → copy _TEMPLATE.yaml / _TEMPLATE.md to your card id, fill in, commit
                → card_register X-CARD --agent codex
                → write YAML + card doc, commit
                → card_claim X-CARD --agent codex
@@ -104,11 +113,13 @@ agent connects → card_repo_info          (confirm the target)
 python -m unittest test_cardinal -v
 ```
 
-17 tests: unit tests for the protocol layer, argument mapping, and schema
+22 tests: unit tests for the protocol layer, argument mapping, and schema
 constraints; a read-only live connection to a target repo plus the missing-card
-error path; and a full stdio handshake → tool-call round trip. The tests
-deliberately avoid the side effects of claim/start/finish — those must be
-verified by a human against the target repository.
+error path; and a full stdio handshake → tool-call round trip. The init tests
+build a throwaway git repo, install the skeleton, and run register → claim →
+status → release end to end — proving Cardinal is independent of Boot_Runtime.
+The tests deliberately avoid start/finish/clean side effects (worktree/branch
+creation) — those must be verified by a human against a real repository.
 
 ## Known limits
 

@@ -1,0 +1,4 @@
+
+# ── Cardinal card workflow（card init 注入）──
+# 本地 claim/注册状态在 .git refs 里，不落盘；这里只忽略任何临时物。
+.tmp/

@@ -29,8 +29,10 @@ from typing import Any
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 SERVER_NAME = "cardinal"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 DEFAULT_TIMEOUT = 300  # npm run ci 可能跑几分钟
+#: 内置骨架模板目录（card init 从这里读取，改骨架只改这里）。
+SCAFFOLD = Path(__file__).resolve().parent / "scaffold"
 
 
 def log(msg: str) -> None:
@@ -218,6 +220,29 @@ TOOLS.append(
         },
     }
 )
+TOOLS.append(
+    {
+        "name": "card_init",
+        "description": (
+            "把一个通用的 card 工作流骨架装进目标仓库（card.py + 卡模板 + "
+            "卡文档模板 + .gitignore 片段），此后所有 card_* 工具即可对该仓库使用。"
+            "只增不覆盖：已存在的文件跳过并报告，可安全重复运行。目标须是 git 仓库。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "可选：覆盖目标仓库路径。"},
+                "dry_run": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "true 只报告将写入哪些文件，不实际落盘。",
+                },
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+    }
+)
 SPEC_BY_NAME = {s["name"]: s for s in SPECS}
 
 
@@ -291,10 +316,96 @@ def _tool_repo_info(repo: Path, timeout: int) -> dict[str, Any]:
     return _text_result("\n".join(lines), is_error=not card_py.is_file())
 
 
+def _tool_init(repo: Path, dry_run: bool) -> dict[str, Any]:
+    """把内置骨架复制进目标仓库，只增不覆盖。
+
+    skeleton 的权威副本在 Cardinal 的 scaffold/ 目录；写出去的那份 card.py
+    就是日后所有 card_* 工具调用的唯一实现——Cardinal 自己不实现 card 逻辑。
+    """
+    if not repo.is_dir():
+        return _text_result(f"目标仓库不存在：{repo}", is_error=True)
+    try:
+        code = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--git-dir"],
+            capture_output=True, timeout=10,
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        code = 1
+    if code != 0:
+        return _text_result(f"目标目录不是 git 仓库：{repo}\ncard init 需要一个 git 仓库（claim 用 git ref 做 CAS）。", is_error=True)
+    if not SCAFFOLD.is_dir():
+        return _text_result(f"内置骨架缺失：{SCAFFOLD}（Cardinal 安装不完整）", is_error=True)
+
+    # (scaffold 相对路径, 目标相对路径) —— .gitignore 单独按追加处理
+    files = [
+        ("tools/dev/card.py", "tools/dev/card.py"),
+        ("tools/dev/cards/_TEMPLATE.yaml", "tools/dev/cards/_TEMPLATE.yaml"),
+        ("docs/planning/_TEMPLATE.md", "docs/planning/_TEMPLATE.md"),
+    ]
+    written, skipped, errors = [], [], []
+    for src_rel, dst_rel in files:
+        src = SCAFFOLD / src_rel
+        dst = repo / dst_rel
+        if not src.is_file():
+            errors.append(f"骨架文件缺失：{src_rel}")
+            continue
+        if dst.exists():
+            skipped.append(f"{dst_rel}（已存在，未覆盖）")
+            continue
+        if dry_run:
+            written.append(f"{dst_rel}（dry-run，将写入）")
+            continue
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes())
+            written.append(dst_rel)
+        except OSError as exc:
+            errors.append(f"{dst_rel} 写入失败：{exc}")
+
+    # .gitignore：以片段形式追加，且不重复追加
+    gi = repo / ".gitignore"
+    marker = "# ── Cardinal card workflow"
+    gi_line = "（dry-run，将追加片段）" if dry_run else "（已追加片段）"
+    snippet_path = SCAFFOLD / ".gitignore.append"
+    snippet = snippet_path.read_text(encoding="utf-8") if snippet_path.is_file() else ""
+    if not snippet:
+        gi_note = ".gitignore: 骨架无片段，跳过"
+    else:
+        existing = gi.read_text(encoding="utf-8") if gi.is_file() else ""
+        if marker in existing:
+            gi_note = ".gitignore: 已含 Cardinal 片段，跳过"
+        elif dry_run:
+            gi_note = f".gitignore: {gi_line}"
+        else:
+            try:
+                with gi.open("a", encoding="utf-8") as fh:
+                    fh.write(snippet)
+                gi_note = f".gitignore: {gi_line}"
+            except OSError as exc:
+                errors.append(f".gitignore 追加失败：{exc}")
+                gi_note = ".gitignore: 追加失败"
+
+    lines = [f"card init -> {repo}"]
+    lines.append(f"写入 {len(written)}：")
+    lines.extend(f"  + {w}" for w in written)
+    lines.append(f"跳过 {len(skipped)}：")
+    lines.extend(f"  = {s}" for s in skipped)
+    lines.append(gi_note)
+    if errors:
+        lines.append("错误：")
+        lines.extend(f"  ! {e}" for e in errors)
+    else:
+        lines.append("")
+        lines.append("下一步：把 _TEMPLATE.yaml / _TEMPLATE.md 复制成你的卡号并填写，然后 card_register → card_claim → card_start。")
+    return _text_result("\n".join(lines), is_error=bool(errors))
+
+
 def call_tool(name: str, args: dict[str, Any], default_repo: Path, timeout: int) -> dict[str, Any]:
     repo = _repo_for(args, default_repo)
     if name == "card_repo_info":
         return _tool_repo_info(repo, timeout)
+    if name == "card_init":
+        return _tool_init(repo, bool(args.get("dry_run", False)))
     spec = SPEC_BY_NAME.get(name)
     if spec is None:
         return _text_result(f"未知工具：{name}", is_error=True)

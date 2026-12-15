@@ -1,0 +1,15 @@
+# 卡配置模板 —— 复制成 <CARD-ID>.yaml 后按需改。
+# 改完记得在 docs/planning/<CARD-ID>.md 写同名卡文档（frontmatter 的 card 字段要一致）。
+id: _TEMPLATE
+branch: card/_TEMPLATE
+worktree: ../<REPO-NAME>-_TEMPLATE
+base: master
+# owns: 这张卡允许改动的文件/目录前缀。finish 会拒绝暂存区里的越界文件。
+owns:
+  - src/example/
+# 可选：check 时除 owns 外要跑的命令（列表）。没有就只跑 owns 检查。
+# check:
+#   - [python, -m, pytest]
+#   - [npm, run, ci]
+# env: 建 worktree 后打印的 export 语句（端口、独立 DB 等）。
+env: {}
