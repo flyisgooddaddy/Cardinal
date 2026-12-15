@@ -26,11 +26,59 @@ the logic has one implementation (`card.py`). If Cardinal started deciding
 "whether this card can be claimed" on its own, it would create a second source
 of truth — exactly the mistake the project contract warns against.
 
+## Install
+
+Two ways to wire Cardinal into an agent:
+
+**Automatic (recommended)** — the installer detects the agent's config path,
+format, and the correct Python interpreter, then writes one `cardinal` entry.
+Dry-run by default; add `--apply` to write.
+
+```bash
+python installer.py --agent codex      --repo /path/to/project   # preview
+python installer.py --agent codex      --repo /path/to/project --apply
+python installer.py --agent all        --apply                  # all detected agents
+python installer.py --agent workbuddy  --uninstall --apply
+```
+
+Supported agents and the config format each uses:
+
+| Agent | Config file | Entry shape |
+|---|---|---|
+| Codex | `~/.codex/config.toml` | `[mcp_servers.cardinal]`, `command` string |
+| WorkBuddy | `~/.workbuddy/mcp.json` | `mcpServers.cardinal`, `command` + `args` + `env` |
+| OpenCode | `~/.config/opencode/opencode.json` (or `~/.opencode/opencode.json`) | `mcp.servers.cardinal`, `type: local`, `command` array |
+
+The installer is idempotent (skips an existing entry), backs up the config to
+`<name>.cardinal.bak` before writing, and never touches a project repository.
+`--force` replaces an existing `cardinal` entry. Use `--uninstall` to remove it.
+
+**Manual** — see [Wiring](#wiring) below.
+
+**Package install (optional)** — for a stable `cardinal` command instead of
+`python cardinal.py`:
+
+```bash
+pip install -e .          # or: pip install .
+cardinal --repo /path/to/project
+cardinal-install --agent codex --apply
+```
+
+Even without any install, Cardinal itself is standard library only — no
+third-party packages at runtime. The package just adds console scripts.
+
+## Version
+
+The single source of truth is `[project].version` in `pyproject.toml`.
+`cardinal.py` reads it at import time (stdlib `tomllib`, regex fallback on
+Python < 3.11) and reports it in the MCP handshake. `FALLBACK_VERSION` is only
+used for source-single-file distribution and is asserted equal to pyproject in
+the test suite, so the two cannot drift silently.
+
 ## Requirements
 
-Cardinal is standalone (standard library only, no `pip install`). Every tool
-call resolves to `<target-repo>/tools/dev/card.py`, so the target repo must
-have the card workflow installed. Two ways to get there:
+Every tool call resolves to `<target-repo>/tools/dev/card.py`, so the target
+repo must have the card workflow installed. Two ways to get there:
 
 - **Existing project already using cards** — point `CARDINAL_REPO` at it.
 - **Fresh project** — call `card_init` once. It copies a self-contained,
@@ -110,16 +158,18 @@ agent connects → card_init               (once: install the skeleton)
 ## Tests
 
 ```bash
-python -m unittest test_cardinal -v
+python -m unittest test_cardinal test_installer -v
 ```
 
-22 tests: unit tests for the protocol layer, argument mapping, and schema
-constraints; a read-only live connection to a target repo plus the missing-card
-error path; and a full stdio handshake → tool-call round trip. The init tests
-build a throwaway git repo, install the skeleton, and run register → claim →
-status → release end to end — proving Cardinal is independent of Boot_Runtime.
-The tests deliberately avoid start/finish/clean side effects (worktree/branch
-creation) — those must be verified by a human against a real repository.
+32 tests: protocol layer, argument mapping, schema constraints; a read-only
+live connection plus the missing-card error path; a full stdio handshake →
+tool-call round trip. Init tests build a throwaway git repo, install the
+skeleton, and run register → claim → status → release end to end — proving
+Cardinal is independent of Boot_Runtime. Installer tests use a temporary HOME
+and cover all three config formats, idempotent skip, `--force` section
+replacement, uninstall, dry-run, and version single-source. The tests
+deliberately avoid start/finish/clean side effects (worktree/branch creation)
+and never touch the real agent configs.
 
 ## Known limits
 

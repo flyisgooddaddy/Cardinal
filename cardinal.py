@@ -29,10 +29,33 @@ from typing import Any
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 SERVER_NAME = "cardinal"
-SERVER_VERSION = "0.2.0"
+#: 版本号单一真相是 pyproject.toml 的 [project].version。
+#: 源码单文件分发（没带 pyproject.toml）时退回 FALLBACK_VERSION，保证能握手。
+FALLBACK_VERSION = "0.3.0"
+_PYPROJECT = Path(__file__).resolve().parent / "pyproject.toml"
 DEFAULT_TIMEOUT = 300  # npm run ci 可能跑几分钟
 #: 内置骨架模板目录（card init 从这里读取，改骨架只改这里）。
 SCAFFOLD = Path(__file__).resolve().parent / "scaffold"
+
+
+def _read_version() -> str:
+    """从 pyproject.toml 读版本（标准库 tomllib 或正则，零第三方依赖）。"""
+    if not _PYPROJECT.is_file():
+        return FALLBACK_VERSION
+    try:
+        text = _PYPROJECT.read_text(encoding="utf-8")
+    except OSError:
+        return FALLBACK_VERSION
+    try:  # Python 3.11+
+        import tomllib
+        return str(tomllib.loads(text)["project"]["version"])
+    except (ImportError, KeyError, ValueError):
+        import re
+        m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+        return m.group(1) if m else FALLBACK_VERSION
+
+
+SERVER_VERSION = _read_version()
 
 
 def log(msg: str) -> None:

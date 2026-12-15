@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "cardinal": {
-      "command": "python",
+      "command": "<path-to-python>",
       "args": ["<path-to-cardinal>/cardinal.py"],
       "env": {
         "CARDINAL_REPO": "<path-to-target-repo>"

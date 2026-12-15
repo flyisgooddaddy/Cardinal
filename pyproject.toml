@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cardinal-mcp"
+version = "0.3.0"
+description = "MCP server that exposes the card-based development workflow to external agents"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = []
+
+[project.scripts]
+cardinal = "cardinal:main"
+cardinal-install = "installer:main"
+
+[tool.setuptools]
+py-modules = ["cardinal", "installer"]
+packages = ["scaffold"]
+
+[tool.setuptools.package-data]
+scaffold = [
+  "tools/dev/card.py",
+  "tools/dev/cards/_TEMPLATE.yaml",
+  "docs/planning/_TEMPLATE.md",
+  ".gitignore.append",
+]
