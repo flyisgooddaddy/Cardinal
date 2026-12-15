@@ -1,0 +1,19 @@
+# 本地开发记忆 / 内部日志，不进公开仓库
+.workbuddy/
+
+# Python 构建产物
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# 测试与工具缓存
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# 隔离区（space_clean 产物）
+.cardinal-quarantine/
