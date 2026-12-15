@@ -156,7 +156,7 @@ class TestStdioEndToEnd(unittest.TestCase):
         responses = [json.loads(line) for line in proc.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
         self.assertEqual(len(responses), 3, "通知不该有响应")
         self.assertEqual([r["id"] for r in responses], [1, 2, 3])
-        self.assertEqual(len(responses[1]["result"]["tools"]), 13)
+        self.assertEqual(len(responses[1]["result"]["tools"]), 15)
         self.assertIn("card.py: OK", responses[2]["result"]["content"][0]["text"])
 
 

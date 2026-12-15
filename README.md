@@ -3,7 +3,7 @@
 **The card work workflow, exposed as MCP tools for external agents.**
 
 Cardinal is a stdio MCP server. It exposes the `tools/dev/card.py` of a target
-repository as 13 MCP tools, so external agents such as Codex, OpenCode, and
+repository as 15 MCP tools, so external agents such as Codex, OpenCode, and
 WorkBuddy can register cards, claim them atomically, create worktrees, run
 gates, and commit with status backfill — without memorizing CLI flags or
 reimplementing the workflow per agent. It can also **install** the workflow
@@ -113,10 +113,34 @@ are deliberately absent.
 | `card_clean` | Remove worktree + branch | **dry-run by default** |
 | `card_void` | Void a card (mark, not delete) | edits document |
 | `card_dependents` | Dependency propagation query | read-only |
+| `space_scan` | Scan dev-space usage across all worktrees, tiered | **read-only** |
+| `space_clean` | Move GREEN build artifacts to quarantine | **dry-run by default** |
 
 `start` / `check` / `finish` / `clean` require an explicit `yes: true` to
 execute. Without it they only print what they would do — a mistaken agent call
 cannot create a branch, commit, or delete a worktree.
+
+## Developer-space hygiene
+
+Long-running card workflows accumulate build artifacts in every worktree —
+`target/`, `node_modules/`, `dist-*`, caches — and a project can grow from a few
+GB to tens of GB. Two tools handle this without ever deleting user data:
+
+- **`space_scan`** (read-only) walks the target repo and all its worktrees and
+  reports a three-tier inventory:
+  - **GREEN** — regenerable build artifacts (safe to reclaim);
+  - **YELLOW** — finished worktrees (reported only; clean them with `card clean`,
+    whose logic stays in the target repo's `card.py`);
+  - **RED** — `.git`, `.workbuddy`, `workspace`, source, card docs (**never touched**).
+- **`space_clean`** takes explicit GREEN paths from a scan. Default is dry-run;
+  `apply: true` moves them via same-drive `os.rename` into
+  `<repo-parent>/.cardinal-quarantine/<timestamp>/`. **Nothing is hard-deleted** —
+  no `rm`/`rmtree`/`unlink`, so the safe-delete shim is never triggered and the
+  move is reversible. RED or out-of-scope paths are rejected outright.
+
+A typical reclaim: `space_scan` → pick GREEN paths → `space_clean(apply=false)`
+to review the plan → `space_clean(apply=true)` → verify → empty the quarantine
+yourself when ready.
 
 ## Wiring
 
@@ -158,18 +182,20 @@ agent connects → card_init               (once: install the skeleton)
 ## Tests
 
 ```bash
-python -m unittest test_cardinal test_installer -v
+python -m unittest test_cardinal test_installer test_hygiene -v
 ```
 
-32 tests: protocol layer, argument mapping, schema constraints; a read-only
+43 tests: protocol layer, argument mapping, schema constraints; a read-only
 live connection plus the missing-card error path; a full stdio handshake →
 tool-call round trip. Init tests build a throwaway git repo, install the
 skeleton, and run register → claim → status → release end to end — proving
 Cardinal is independent of Boot_Runtime. Installer tests use a temporary HOME
 and cover all three config formats, idempotent skip, `--force` section
-replacement, uninstall, dry-run, and version single-source. The tests
-deliberately avoid start/finish/clean side effects (worktree/branch creation)
-and never touch the real agent configs.
+replacement, uninstall, dry-run, and version single-source. Hygiene tests cover
+tier classification (including nested red paths), scan read-only-ness, red-path
+rejection, dry-run, quarantine moves and idempotence — all in throwaway repos.
+The tests deliberately avoid start/finish/clean side effects (worktree/branch
+creation) and never touch the real agent configs.
 
 ## Known limits
 
@@ -177,7 +203,13 @@ and never touch the real agent configs.
   agent can delete the ref by hand.
 - A real `card_clean` delete may trip the local safe-delete shim; the target
   repository must provide its own `.git` backup and guard. Cardinal does not
-  do this on its behalf.
+  do this on its behalf. (`space_clean` avoids this entirely by only renaming.)
+- `space_scan` computes real sizes by walking artifact directories, so on a
+  project with many worktrees it can take ~20s. It is read-only and intended
+  for on-demand use, not continuous monitoring.
+- `space_clean` moves GREEN artifacts but does not free disk space until the
+  quarantine is emptied — emptying it is a deliberate manual step, so an agent
+  can never irreversibly delete build state.
 - One server process serves one default repository; switch repositories via
   the `repo` field on individual calls.
 

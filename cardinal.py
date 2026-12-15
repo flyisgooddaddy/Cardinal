@@ -26,12 +26,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import hygiene
+
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 SERVER_NAME = "cardinal"
 #: 版本号单一真相是 pyproject.toml 的 [project].version。
 #: 源码单文件分发（没带 pyproject.toml）时退回 FALLBACK_VERSION，保证能握手。
-FALLBACK_VERSION = "0.3.0"
+FALLBACK_VERSION = "0.4.0"
 _PYPROJECT = Path(__file__).resolve().parent / "pyproject.toml"
 DEFAULT_TIMEOUT = 300  # npm run ci 可能跑几分钟
 #: 内置骨架模板目录（card init 从这里读取，改骨架只改这里）。
@@ -266,6 +268,55 @@ TOOLS.append(
         },
     }
 )
+TOOLS.append(
+    {
+        "name": "space_scan",
+        "description": (
+            "只读扫描目标仓库及其全部 worktree 的开发空间占用，分三层报告："
+            "GREEN=可再生构建产物(target/node_modules/dist/缓存/日志，可清)；"
+            "YELLOW=完工 worktree(只报告，用 card clean 处理)；"
+            "RED=.git/.workbuddy/workspace/源码/卡文档(永不碰)。"
+            "本工具绝不写、移、删任何文件。先跑它拿到确切路径再决定清理。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "可选：覆盖目标仓库路径。"}
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+    }
+)
+TOOLS.append(
+    {
+        "name": "space_clean",
+        "description": (
+            "清理开发空间：把 GREEN 构建产物同盘 os.rename 移入隔离区(可还原)，"
+            "绝不 rm/rmtree，绝不碰 RED 区。默认 dry-run 只出计划，"
+            "必须先 space_scan 拿到 targets 路径；apply=true 才真移动。"
+            "YELLOW worktree 不在此处理，请用 card clean。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "可选：覆盖目标仓库路径。"},
+                "targets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要清理的绝对路径清单（来自 space_scan 的 green[].path）。",
+                },
+                "apply": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "true 才真移动到隔离区；false 只出 dry-run 计划。",
+                },
+            },
+            "required": ["targets"],
+            "additionalProperties": False,
+        },
+    }
+)
 SPEC_BY_NAME = {s["name"]: s for s in SPECS}
 
 
@@ -423,12 +474,55 @@ def _tool_init(repo: Path, dry_run: bool) -> dict[str, Any]:
     return _text_result("\n".join(lines), is_error=bool(errors))
 
 
+def _tool_space_scan(repo: Path) -> dict[str, Any]:
+    report = hygiene.scan(repo)
+    return _text_result(hygiene.format_scan(report), is_error=not report.get("ok", False))
+
+
+def _tool_space_clean(repo: Path, args: dict[str, Any]) -> dict[str, Any]:
+    targets = args.get("targets")
+    if not isinstance(targets, list) or not targets:
+        return _text_result("targets 必须是非空路径数组（来自 space_scan 的 green[].path）",
+                            is_error=True)
+    apply = bool(args.get("apply", False))
+    plan = hygiene.plan_clean(repo, [str(t) for t in targets])
+    if not plan.get("ok") and not plan.get("moves"):
+        return _text_result(
+            "清理计划无效：" + str(plan.get("error", "未知")) +
+            "\n" + "\n".join(f"  ! {r['path']}: {r['why']}" for r in plan.get("rejected", [])),
+            is_error=True,
+        )
+    result = hygiene.apply_clean(plan, apply)
+    lines = [f"space_clean -> {repo}"]
+    if not apply:
+        lines.append(f"DRY-RUN：将移动 {result.get('would_move', 0)} 项到隔离区（未执行）")
+        lines.append(f"  隔离区：{result.get('quarantine')}")
+        lines.extend(f"  ~ {m['src']}" for m in result.get("moves", []))
+    else:
+        lines.append(f"已移动 {len(result.get('moved', []))} 项（os.rename，未删除）：")
+        lines.extend(f"  + {m['from']}  ->  {m['to']}" for m in result.get("moved", []))
+        if result.get("failed"):
+            lines.append("未处理：")
+            lines.extend(f"  ! {f['path']}: {f['why']}" for f in result["failed"])
+        lines.append(f"隔离区：{result.get('quarantine')}")
+        lines.append("确认无误后可自行清理隔离区；Cardinal 永不硬删。")
+    rejected = plan.get("rejected", [])
+    if rejected:
+        lines.append("拒绝清单：")
+        lines.extend(f"  x {r['path']}: {r['why']}" for r in rejected)
+    return _text_result("\n".join(lines), is_error=False)
+
+
 def call_tool(name: str, args: dict[str, Any], default_repo: Path, timeout: int) -> dict[str, Any]:
     repo = _repo_for(args, default_repo)
     if name == "card_repo_info":
         return _tool_repo_info(repo, timeout)
     if name == "card_init":
         return _tool_init(repo, bool(args.get("dry_run", False)))
+    if name == "space_scan":
+        return _tool_space_scan(repo)
+    if name == "space_clean":
+        return _tool_space_clean(repo, args)
     spec = SPEC_BY_NAME.get(name)
     if spec is None:
         return _text_result(f"未知工具：{name}", is_error=True)
@@ -482,6 +576,8 @@ def dispatch(msg: dict[str, Any], default_repo: Path, timeout: int) -> dict[str,
                 "先用 card_repo_info 确认目标仓库，再走 "
                 "card_register/card_claim/card_start/card_check/card_finish/card_clean。"
                 "危险动作默认 dry-run，显式传 yes=true 才执行。"
+                "空间治理：先 space_scan（只读）看分层清单，再用 space_clean 清理 "
+                "GREEN 构建产物（默认 dry-run，apply=true 才移动到隔离区，不硬删）。"
             ),
         })
     if method == "notifications/initialized":
