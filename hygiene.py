@@ -8,7 +8,7 @@
    - yellow 完工 worktree —— **只报告**，给出 ``card clean`` 命令，不代删；
    - red    源码 / .git / .workbuddy / workspace / 卡文档 —— 永不碰。
 3. ``clean`` 默认 dry-run；apply 时**只做同盘 os.rename 移入隔离区**，不做任何
-   rm / rmtree / unlink。这既绕开 WorkBuddy 的 safe-delete shim，又保留可逆性。
+   rm / rmtree / unlink。这既绕开宿主环境的 safe-delete 机制，又保留可逆性。
 4. 目标路径必须落在已注册 worktree 内且命中 green 模式；红区或越界路径一律拒绝。
 5. 隔离区放在仓库父目录（与各 worktree 同盘），扫描时显式跳过，避免自吞。
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Card worktree CLI —— 一卡一 worktree/branch，提交前跑 owns 与自定义门禁.
 
-这是 Cardinal `card init` 安装的**通用骨架**。与 Boot_Runtime 的完整版相比：
+这是 Cardinal `card init` 安装的**通用骨架**。与某个具体项目的完整版相比：
 
   - 状态派生、frontmatter 解析、EOL 读写都内联在本文件（零外部脚本依赖）；
   - `check` 的步骤从卡 YAML 的 `check:` 字段读，没有就只跑 owns —— 不硬编码

@@ -11,7 +11,7 @@
 
 用法::
 
-    python cardinal.py --repo /path/to/Boot_Runtime1.0
+    python cardinal.py --repo /path/to/any-project
 
 环境变量 ``CARDINAL_REPO`` 可替代 ``--repo``；单次工具调用也可用 ``repo``
 字段覆盖，便于一个 server 服务多个采用 card 工作流的仓库。

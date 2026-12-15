@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,9 @@ from pathlib import Path
 import cardinal
 
 HERE = Path(__file__).resolve().parent
-TARGET = Path("C:/Users/波波/Desktop/Boot_Runtime1.0")
+# 真连测试的目标仓库由环境提供；未设置时相关测试自动跳过，项目本身不绑定任何具体仓库。
+HAS_TARGET = bool(os.environ.get("CARDINAL_TEST_REPO"))
+TARGET = Path(os.environ["CARDINAL_TEST_REPO"]) if HAS_TARGET else Path("")
 
 
 class TestToolSchemas(unittest.TestCase):
@@ -53,14 +56,14 @@ class TestArgvMapping(unittest.TestCase):
         return cardinal._build_argv(spec, args, HERE)[2:]
 
     def test_claim_maps_agent_and_minutes(self) -> None:
-        argv = self._argv("card_claim", {"id": "X-CARD", "agent": "codex", "minutes": 15})
-        self.assertEqual(argv, ["claim", "X-CARD", "--agent", "codex", "--minutes", "15"])
+        argv = self._argv("card_claim", {"id": "X-CARD", "agent": "worker-a", "minutes": 15})
+        self.assertEqual(argv, ["claim", "X-CARD", "--agent", "worker-a", "--minutes", "15"])
 
     def test_start_maps_flags_in_declared_order(self) -> None:
-        argv = self._argv("card_start", {"id": "X-CARD", "base": "main", "agent": "workbuddy", "yes": True, "force": True})
+        argv = self._argv("card_start", {"id": "X-CARD", "base": "main", "agent": "worker-b", "yes": True, "force": True})
         self.assertEqual(
             argv,
-            ["start", "X-CARD", "--base", "main", "--agent", "workbuddy", "--yes", "--force"],
+            ["start", "X-CARD", "--base", "main", "--agent", "worker-b", "--yes", "--force"],
         )
 
     def test_start_without_yes_stays_dry_run(self) -> None:
@@ -117,7 +120,7 @@ class TestProtocol(unittest.TestCase):
         self.assertTrue(resp["result"]["isError"])
 
 
-@unittest.skipUnless(TARGET.is_dir(), "目标仓库不存在，跳过真连测试")
+@unittest.skipUnless(HAS_TARGET and TARGET.is_dir(), "未设置 CARDINAL_TEST_REPO，跳过真连测试")
 class TestReadOnlyIntegration(unittest.TestCase):
     def test_repo_info_reads_target(self) -> None:
         result = cardinal.call_tool("card_repo_info", {"repo": str(TARGET)}, HERE, 30)
@@ -136,7 +139,7 @@ class TestReadOnlyIntegration(unittest.TestCase):
         self.assertIn("不自带 card 逻辑", result["content"][0]["text"])
 
 
-@unittest.skipUnless(TARGET.is_dir(), "目标仓库不存在，跳过端到端测试")
+@unittest.skipUnless(HAS_TARGET and TARGET.is_dir(), "未设置 CARDINAL_TEST_REPO，跳过端到端测试")
 class TestStdioEndToEnd(unittest.TestCase):
     def test_full_mcp_handshake_and_tool_call(self) -> None:
         messages = [
@@ -202,8 +205,8 @@ class TestCardInit(unittest.TestCase):
         finally:
             shutil.rmtree(plain, ignore_errors=True)
 
-    def test_full_workflow_without_boot_runtime(self) -> None:
-        """init 后脱离 Boot_Runtime 跑完整状态机：register → claim → status → release。"""
+    def test_full_workflow_standalone(self) -> None:
+        """init 后完全独立跑完整状态机：register → claim → status → release。"""
         cardinal.call_tool("card_init", {"repo": str(self.tmp)}, HERE, 30)
         # 造一张真实卡：配置 + 文档
         (self.tmp / "tools/dev/cards/DEMO-CARD.yaml").write_text(
@@ -220,17 +223,17 @@ class TestCardInit(unittest.TestCase):
         info = cardinal.call_tool("card_repo_info", {"repo": str(self.tmp)}, HERE, 30)
         self.assertIn("card.py: OK", info["content"][0]["text"])
         # register 写 created ref
-        reg = cardinal.call_tool("card_register", {"id": "DEMO-CARD", "agent": "codex", "repo": str(self.tmp)}, HERE, 30)
+        reg = cardinal.call_tool("card_register", {"id": "DEMO-CARD", "agent": "worker-a", "repo": str(self.tmp)}, HERE, 30)
         self.assertFalse(reg["isError"], reg["content"][0]["text"])
         # claim 写 claim ref
-        claim = cardinal.call_tool("card_claim", {"id": "DEMO-CARD", "agent": "codex", "repo": str(self.tmp)}, HERE, 30)
+        claim = cardinal.call_tool("card_claim", {"id": "DEMO-CARD", "agent": "worker-a", "repo": str(self.tmp)}, HERE, 30)
         self.assertFalse(claim["isError"], claim["content"][0]["text"])
         self.assertIn("认领成功", claim["content"][0]["text"])
         # status 能读回 claim
         status = cardinal.call_tool("card_status", {"id": "DEMO-CARD", "repo": str(self.tmp)}, HERE, 30)
-        self.assertIn("claimed:codex", status["content"][0]["text"])
+        self.assertIn("claimed:worker-a", status["content"][0]["text"])
         # release 清 ref
-        rel = cardinal.call_tool("card_release", {"id": "DEMO-CARD", "agent": "codex", "repo": str(self.tmp)}, HERE, 30)
+        rel = cardinal.call_tool("card_release", {"id": "DEMO-CARD", "agent": "worker-a", "repo": str(self.tmp)}, HERE, 30)
         self.assertFalse(rel["isError"], rel["content"][0]["text"])
         # 确认 claim ref 真没了
         _, refs = git_out(self.tmp, "for-each-ref", "--format=%(refname)", "refs/cards/")

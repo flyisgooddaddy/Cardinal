@@ -1,53 +1,61 @@
 # Cardinal
 
-**The card work workflow, exposed as MCP tools for external agents.**
+**A development substrate built on cards + git — for any project, driven by any agent.**
 
-Cardinal is a stdio MCP server. It exposes the `tools/dev/card.py` of a target
-repository as 15 MCP tools, so external agents such as Codex, OpenCode, and
-WorkBuddy can register cards, claim them atomically, create worktrees, run
-gates, and commit with status backfill — without memorizing CLI flags or
-reimplementing the workflow per agent. It can also **install** the workflow
-into a brand-new repo (`card_init`), so it works on projects that never heard
-of Boot_Runtime.
+Cardinal is a stdio MCP server (plus a small installer). It exposes a target
+repository's card workflow (`tools/dev/card.py`) as 15 MCP tools, so any agent
+can register cards, claim them atomically, create worktrees, run gates, and
+commit with status backfill — without memorizing CLI flags or reimplementing
+the workflow for each agent.
+
+It can also install the workflow into a brand-new repository (`card_init`), so
+it works on any project, whether or not that project has used cards before.
+
+Cardinal is not tied to any specific product, project, or agent. Its end goal
+is to be a development base for building anything: cards define the work, git
+refs hold the truth, worktrees isolate execution, and agents plug in through
+MCP.
 
 ## What it is, and what it is not
 
-- **It is** a thin protocol adapter. JSON-RPC ↔ CLI argument mapping, nothing more.
+- **It is** a thin protocol adapter and a project bootstrapper. JSON-RPC ↔ CLI
+  argument mapping, nothing more.
 - **It is not** a second implementation of the card logic. Claim CAS, the
   `refs/cards/<ID>/claim` lease, worktree isolation, owns checks, and status
   backfill all live only in the target repository's `card.py`. Cardinal never
   caches, copies, or rewrites state.
-- **It is not** a product plugin of Boot_Runtime, nor is it shipped with the
-  product. It is a developer-side tool, attached to an external agent, serving
-  the act of writing code itself.
+- **It is not** a plugin of any product, nor is it shipped inside one. It is
+  developer-side infrastructure, attached to whichever agent or project needs
+  it, serving the act of writing code itself.
 
 The boundary is deliberate: claim state has one source of truth (git ref), and
 the logic has one implementation (`card.py`). If Cardinal started deciding
 "whether this card can be claimed" on its own, it would create a second source
-of truth — exactly the mistake the project contract warns against.
+of truth — exactly the mistake the card contract warns against.
 
 ## Install
 
 Two ways to wire Cardinal into an agent:
 
-**Automatic (recommended)** — the installer detects the agent's config path,
-format, and the correct Python interpreter, then writes one `cardinal` entry.
-Dry-run by default; add `--apply` to write.
+**Automatic (recommended)** — the installer detects the agent's MCP config
+location and format, then writes one `cardinal` entry. Dry-run by default; add
+`--apply` to write.
 
 ```bash
-python installer.py --agent codex      --repo /path/to/project   # preview
-python installer.py --agent codex      --repo /path/to/project --apply
-python installer.py --agent all        --apply                  # all detected agents
-python installer.py --agent workbuddy  --uninstall --apply
+python installer.py --agent <preset> --repo /path/to/project   # preview
+python installer.py --agent <preset> --repo /path/to/project --apply
+python installer.py --agent all        --apply                 # all detected agent configs
+python installer.py --agent <preset> --uninstall --apply
 ```
 
-Supported agents and the config format each uses:
+Supported MCP config formats (the installer adapts the entry shape to each;
+config locations are auto-detected):
 
-| Agent | Config file | Entry shape |
-|---|---|---|
-| Codex | `~/.codex/config.toml` | `[mcp_servers.cardinal]`, `command` string |
-| WorkBuddy | `~/.workbuddy/mcp.json` | `mcpServers.cardinal`, `command` + `args` + `env` |
-| OpenCode | `~/.config/opencode/opencode.json` (or `~/.opencode/opencode.json`) | `mcp.servers.cardinal`, `type: local`, `command` array |
+| Format | Entry shape |
+|---|---|
+| TOML `[mcp_servers.*]` | `[mcp_servers.cardinal]`, `command` string |
+| JSON `mcpServers` | `mcpServers.cardinal`, `command` + `args` + `env` |
+| JSON `mcp.servers` | `mcp.servers.cardinal`, `type: local`, `command` array |
 
 The installer is idempotent (skips an existing entry), backs up the config to
 `<name>.cardinal.bak` before writing, and never touches a project repository.
@@ -61,7 +69,7 @@ The installer is idempotent (skips an existing entry), backs up the config to
 ```bash
 pip install -e .          # or: pip install .
 cardinal --repo /path/to/project
-cardinal-install --agent codex --apply
+cardinal-install --agent <preset> --apply
 ```
 
 Even without any install, Cardinal itself is standard library only — no
@@ -83,18 +91,18 @@ repo must have the card workflow installed. Two ways to get there:
 - **Existing project already using cards** — point `CARDINAL_REPO` at it.
 - **Fresh project** — call `card_init` once. It copies a self-contained,
   generic `card.py` (plus card/doc templates) into the repo. After that all
-  `card_*` tools work, with no Boot_Runtime anywhere on the machine.
+  `card_*` tools work, with no dependency on any particular product or project.
 
 `card_repo_info` shows `card.py: MISSING` until the workflow is installed.
 `card_init` is idempotent (add-only, never overwrites), so it is safe to rerun.
 
-The installed `card.py` is a **generic skeleton**, not a copy of Boot_Runtime's
-full CLI. Core mechanics are identical (git-ref CAS claims, leases, atomic
-registration, worktree isolation, owns checks, status backfill, guards), but
-project-specific gates are not hardcoded: `check` reads commands from the
+The installed `card.py` is a **generic skeleton**, not a copy of a full
+product-specific CLI. Core mechanics are identical (git-ref CAS claims, leases,
+atomic registration, worktree isolation, owns checks, status backfill, guards),
+but project-specific gates are not hardcoded: `check` reads commands from the
 card's `check:` field, so each project declares its own (`pytest`, `npm ci`,
-etc.). Boot_Runtime's openwriter probing, fixed release card, and audit gate
-are deliberately absent.
+etc.). Product-specific probing, fixed cards, and audit gates are deliberately
+absent — the base stays neutral so any project can adopt it.
 
 ## Tools
 
@@ -108,7 +116,7 @@ are deliberately absent.
 | `card_claim` | Claim / renew / take over an expired lease (CAS) | writes ref |
 | `card_release` | Release a claim | deletes ref |
 | `card_start` | Create worktree + branch | **dry-run by default** |
-| `card_check` | Run contract gates (incl. `npm run ci`) | **dry-run by default** |
+| `card_check` | Run project-declared contract gates | **dry-run by default** |
 | `card_finish` | Commit staged changes and backfill status | **dry-run by default** |
 | `card_clean` | Remove worktree + branch | **dry-run by default** |
 | `card_void` | Void a card (mark, not delete) | edits document |
@@ -135,8 +143,9 @@ GB to tens of GB. Two tools handle this without ever deleting user data:
 - **`space_clean`** takes explicit GREEN paths from a scan. Default is dry-run;
   `apply: true` moves them via same-drive `os.rename` into
   `<repo-parent>/.cardinal-quarantine/<timestamp>/`. **Nothing is hard-deleted** —
-  no `rm`/`rmtree`/`unlink`, so the safe-delete shim is never triggered and the
-  move is reversible. RED or out-of-scope paths are rejected outright.
+  no `rm`/`rmtree`/`unlink`, so the host's safe-delete mechanism is never
+  triggered and the move is reversible. RED or out-of-scope paths are rejected
+  outright.
 
 A typical reclaim: `space_scan` → pick GREEN paths → `space_clean(apply=false)`
 to review the plan → `space_clean(apply=true)` → verify → empty the quarantine
@@ -169,10 +178,10 @@ repositories.
 agent connects → card_init               (once: install the skeleton)
                → card_repo_info          (confirm the target)
                → copy _TEMPLATE.yaml / _TEMPLATE.md to your card id, fill in, commit
-               → card_register X-CARD --agent codex
+               → card_register X-CARD --agent <agent>
                → write YAML + card doc, commit
-               → card_claim X-CARD --agent codex
-               → card_start X-CARD --agent codex {yes:true}
+               → card_claim X-CARD --agent <agent>
+               → card_start X-CARD --agent <agent> {yes:true}
                → ... work ... git add with an explicit scope
                → card_check X-CARD {yes:true}
                → card_finish X-CARD --message "feat: x" {yes:true}
@@ -185,25 +194,29 @@ agent connects → card_init               (once: install the skeleton)
 python -m unittest test_cardinal test_installer test_hygiene -v
 ```
 
-43 tests: protocol layer, argument mapping, schema constraints; a read-only
-live connection plus the missing-card error path; a full stdio handshake →
-tool-call round trip. Init tests build a throwaway git repo, install the
-skeleton, and run register → claim → status → release end to end — proving
-Cardinal is independent of Boot_Runtime. Installer tests use a temporary HOME
-and cover all three config formats, idempotent skip, `--force` section
-replacement, uninstall, dry-run, and version single-source. Hygiene tests cover
-tier classification (including nested red paths), scan read-only-ness, red-path
-rejection, dry-run, quarantine moves and idempotence — all in throwaway repos.
-The tests deliberately avoid start/finish/clean side effects (worktree/branch
-creation) and never touch the real agent configs.
+43 tests: protocol layer, argument mapping, schema constraints; init tests
+build a throwaway git repo, install the skeleton, and run register → claim →
+status → release end to end — proving Cardinal is fully self-contained and
+project-agnostic. Installer tests use a temporary HOME and cover all supported
+config formats, idempotent skip, `--force` section replacement, uninstall,
+dry-run, and version single-source. Hygiene tests cover tier classification
+(including nested red paths), scan read-only-ness, red-path rejection, dry-run,
+quarantine moves and idempotence — all in throwaway repos. The tests
+deliberately avoid start/finish/clean side effects (worktree/branch creation)
+and never touch real agent configs.
+
+Four optional live tests (read-only repo probe and a full stdio handshake)
+run only when `CARDINAL_TEST_REPO` points at a real card-workflow repository;
+otherwise they are skipped, so the suite binds to no particular project and
+passes anywhere.
 
 ## Known limits
 
 - A lease is a collaboration convention, not a security boundary: a malicious
   agent can delete the ref by hand.
-- A real `card_clean` delete may trip the local safe-delete shim; the target
-  repository must provide its own `.git` backup and guard. Cardinal does not
-  do this on its behalf. (`space_clean` avoids this entirely by only renaming.)
+- A real `card_clean` delete may trip the host's safe-delete mechanism; the
+  target repository must provide its own `.git` backup and guard. Cardinal does
+  not do this on its behalf. (`space_clean` avoids this entirely by only renaming.)
 - `space_scan` computes real sizes by walking artifact directories, so on a
   project with many worktrees it can take ~20s. It is read-only and intended
   for on-demand use, not continuous monitoring.
