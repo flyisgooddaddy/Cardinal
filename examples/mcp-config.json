@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "cardinal": {
+      "command": "python",
+      "args": ["C:/Users/波波/Desktop/cardinal/cardinal.py"],
+      "env": {
+        "CARDINAL_REPO": "C:/Users/波波/Desktop/Boot_Runtime1.0"
+      }
+    }
+  }
+}
