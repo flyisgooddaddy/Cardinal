@@ -210,10 +210,46 @@ run only when `CARDINAL_TEST_REPO` points at a real card-workflow repository;
 otherwise they are skipped, so the suite binds to no particular project and
 passes anywhere.
 
-## Known limits
+## Guarantees and limits
 
-- A lease is a collaboration convention, not a security boundary: a malicious
-  agent can delete the ref by hand.
+Cardinal is a thin adapter over the target repo's `card.py`; it adds no
+enforcement of its own. The difference between recorded intent and coordinated
+execution matters here: Issues and task boards record what someone intends to
+do, while this workflow coordinates who is actually writing, where, and
+whether it can land. What it can and cannot promise splits into three tiers.
+
+**Guaranteed by git primitives (verifiable):**
+
+- Claim ownership is decided by `git update-ref <ref> <new> <old>` (CAS). When
+  protocol-following agents compete for the same claim, exactly one succeeds;
+  an expired lease is the only way a different agent can take it over.
+- `git worktree add` gives each card an independent directory and branch,
+  reducing (not eliminating) the risk of agents overwriting a shared working
+  tree.
+
+**Checked at the workflow entry point (not enforced):**
+
+- `owns` checks, active-claim guards, and dirty-worktree guards run inside
+  `card.py` when a tool is called. They inspect current state and may refuse
+  that call. They are not filesystem-level constraints, and whether they act
+  as a hard gate depends on the integration — specifically on whether callers
+  are prevented from reaching the underlying git / filesystem by other paths.
+- `start` / `check` / `finish` / `clean` are dry-run by default at the MCP
+  layer; an agent must pass `yes: true` to execute (see [Tools](#tools)).
+
+**Not guaranteed:**
+
+- An agent that bypasses the tools — running git directly (`update-ref -d`,
+  pushing to the main branch) or editing files outside the workflow — can
+  defeat the entire flow. A lease is a collaboration convention, not a
+  security boundary. Cardinal does not make a careless or hostile agent
+  harmless.
+- GitHub Issues and task boards still own intent, status, and traceability.
+  Cardinal complements them with in-repository execution coordination; it does
+  not replace them and adds no second source of truth.
+
+### Operational limits
+
 - A real `card_clean` delete may trip the host's safe-delete mechanism; the
   target repository must provide its own `.git` backup and guard. Cardinal does
   not do this on its behalf. (`space_clean` avoids this entirely by only renaming.)
@@ -230,4 +266,4 @@ passes anywhere.
 
 Cardinal — the "principle" of the card workflow. Cardinals elect and mediate
 in the college of bishops; likewise this layer does not do the construction
-work, it is the layer that keeps the workers in line.
+work, it coordinates the workers — by convention, not by force.
