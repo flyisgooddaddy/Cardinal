@@ -221,8 +221,10 @@ whether it can land. What it can and cannot promise splits into three tiers.
 **Guaranteed by git primitives (verifiable):**
 
 - Claim ownership is decided by `git update-ref <ref> <new> <old>` (CAS). When
-  protocol-following agents compete for the same claim, exactly one succeeds;
-  an expired lease is the only way a different agent can take it over.
+  protocol-following agents go through the `card.py` claim flow, exactly one
+  succeeds in competing for the same claim; within that flow, an expired lease
+  is the only way a different agent can take it over. Editing the git ref
+  directly still bypasses this — see Not guaranteed below.
 - `git worktree add` gives each card an independent directory and branch,
   reducing (not eliminating) the risk of agents overwriting a shared working
   tree.
@@ -244,9 +246,10 @@ whether it can land. What it can and cannot promise splits into three tiers.
   defeat the entire flow. A lease is a collaboration convention, not a
   security boundary. Cardinal does not make a careless or hostile agent
   harmless.
-- GitHub Issues and task boards still own intent, status, and traceability.
-  Cardinal complements them with in-repository execution coordination; it does
-  not replace them and adds no second source of truth.
+- GitHub Issues and task boards remain usable for recording requirements,
+  status, and traceability. Cardinal complements them with in-repository
+  execution coordination; it does not replace them and adds no second source
+  of truth.
 
 ### Operational limits
 
