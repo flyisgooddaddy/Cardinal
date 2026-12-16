@@ -33,6 +33,37 @@ the logic has one implementation (`card.py`). If Cardinal started deciding
 "whether this card can be claimed" on its own, it would create a second source
 of truth — exactly the mistake the card contract warns against.
 
+## Why
+
+Picture several agents asked to work on the same repository at the same time.
+Nothing in git, and nothing in an issue tracker, stops two of them from
+picking up the same task, editing the same files in the same working tree, or
+pushing half-finished work onto the main branch. The tools normally used to
+coordinate work — Issues, task boards, chat messages, an agent's own to-do
+list — all record *intent*: who is supposed to do what. None of them constrain
+*execution*: who actually holds the task right now, which directory each agent
+is writing in, or whether a change is ready to land.
+
+That gap is not hypothetical. It surfaces as duplicated work, overwritten
+files, a broken main branch, and "I thought you were handling that" — above
+all when the agents are independent, running concurrently, and unable to see
+each other's uncommitted state. The more agents share one repository, the more
+these failure modes multiply, and adding more status fields does not fix any
+of them.
+
+Cardinal exists to close that gap at the repository level. It gives agents a
+small shared protocol — claim a card before starting, work in an isolated
+worktree, keep edits inside the declared scope, hand off to main through a
+clean gate — so parallel work has explicit rules instead of assumptions.
+Issues and boards still describe *what* needs doing; Cardinal coordinates
+*how concurrent agents actually do it* inside the repo.
+
+The hard constraint is that none of this becomes a second source of truth or
+a new gatekeeper. The rules live in the target repository's `card.py` and in
+git primitives; Cardinal only makes them reachable from any agent over MCP.
+That is why the same workflow works across projects and agents, and why it can
+be installed into a repository that has never used cards before.
+
 ## Install
 
 Two ways to wire Cardinal into an agent:
